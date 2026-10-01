@@ -112,7 +112,7 @@ if (-not (Test-Path -LiteralPath $CliBinary -PathType Leaf)) {
 foreach ($Exe in @($Binary, $CliBinary)) {
     $HelpOutput = (& $Exe -h 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0 -or $HelpOutput -notlike "*Версия: $Version*") {
-        throw "Application help does not contain version $Version: $Exe"
+        throw "Application help does not contain version ${Version}: $Exe"
     }
 }
 
