@@ -62,6 +62,7 @@ elseif (-not [IO.Path]::IsPathRooted($DistDir)) {
 $BuildDir = Join-Path $RootDir "build\windows-x86_64"
 New-Item -ItemType Directory -Force -Path $BuildDir, $DistDir | Out-Null
 $Binary = Join-Path $BuildDir "$AppName.exe"
+$CliBinary = Join-Path $BuildDir "$AppName-cli.exe"
 
 $PreviousGoos = $env:GOOS
 $PreviousGoarch = $env:GOARCH
@@ -81,6 +82,17 @@ try {
         "-o", $Binary,
         "."
     ) -WorkingDirectory $RootDir
+
+    # Консольная сборка: в GUI-сборке (-H=windowsgui) нет stdout, поэтому для -cli нужна отдельная
+    Write-Host "==> Building $AppName-cli $Version for windows/amd64"
+    Invoke-Checked -Executable "go" -Arguments @(
+        "build",
+        "-trimpath",
+        "-buildvcs=false",
+        "-ldflags", "-s -w",
+        "-o", $CliBinary,
+        "."
+    ) -WorkingDirectory $RootDir
 }
 finally {
     $env:GOOS = $PreviousGoos
@@ -93,9 +105,15 @@ if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
     throw "Windows executable was not created: $Binary"
 }
 
-$HelpOutput = (& $Binary -h 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0 -or $HelpOutput -notlike "*Версия: $Version*") {
-    throw "Application help does not contain version $Version"
+if (-not (Test-Path -LiteralPath $CliBinary -PathType Leaf)) {
+    throw "Windows CLI executable was not created: $CliBinary"
+}
+
+foreach ($Exe in @($Binary, $CliBinary)) {
+    $HelpOutput = (& $Exe -h 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0 -or $HelpOutput -notlike "*Версия: $Version*") {
+        throw "Application help does not contain version $Version: $Exe"
+    }
 }
 
 $StagingDir = Join-Path ([IO.Path]::GetTempPath()) (
@@ -108,6 +126,7 @@ $TemporaryArchive = Join-Path $DistDir ".$ArchiveName"
 try {
     New-Item -ItemType Directory -Path $StagingDir | Out-Null
     Copy-Item -LiteralPath $Binary -Destination $StagingDir
+    Copy-Item -LiteralPath $CliBinary -Destination $StagingDir
     Copy-Item -LiteralPath (Join-Path $RootDir "README.md") -Destination $StagingDir
     Copy-Item -LiteralPath (Join-Path $RootDir "Build.md") -Destination $StagingDir
 

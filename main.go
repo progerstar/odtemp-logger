@@ -32,7 +32,7 @@ const (
 	HID_CMD_RST_UAPP = 0xF0
 	HID_CMD_RST_DFU  = 0xF1
 	HID_CMD_RST_STM  = 0xFA
-	VERSION          = "1.6.0"
+	VERSION          = "1.6.1"
 
 	readTimeout      = time.Second
 	missedReadLimit  = 9
@@ -462,7 +462,9 @@ func main() {
 		}
 		defer logFile.Close()
 
-		multiWriter := io.MultiWriter(os.Stdout, logFile)
+		// В Windows GUI-сборке (-H windowsgui) stdout невалиден, а MultiWriter
+		// прерывается на первой ошибке, поэтому файл идёт первым, а ошибки stdout игнорируются.
+		multiWriter := io.MultiWriter(logFile, bestEffortWriter{os.Stdout})
 		log.SetOutput(multiWriter)
 	}
 
@@ -711,4 +713,12 @@ func main() {
 	ds.clearDevice()
 	hid.Exit()
 	log.Println("Приложение закрыто")
+}
+
+// bestEffortWriter пишет в w, но никогда не возвращает ошибку.
+type bestEffortWriter struct{ w io.Writer }
+
+func (b bestEffortWriter) Write(p []byte) (int, error) {
+	_, _ = b.w.Write(p)
+	return len(p), nil
 }

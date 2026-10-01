@@ -71,6 +71,8 @@ checksums. GitHub Actions uses the Go version declared in `go.mod`.
 ./odtemp-logger -cli
 ```
 
+> **Windows:** the GUI executable (`odtemp-logger.exe`) has no console, so `-cli` prints nothing to the terminal (the log file is still written). To see output in `cmd`/PowerShell, use `odtemp-logger-cli.exe` from the release ZIP.
+
 ### Command Line Options
 
 | Flag | Description |
@@ -173,6 +175,8 @@ GitHub Actions использует версию Go из `go.mod`.
 ```bash
 ./odtemp-logger -cli
 ```
+
+> **Windows:** у GUI-версии (`odtemp-logger.exe`) нет консоли, поэтому `-cli` ничего не выводит в терминал (лог-файл при этом пишется). Чтобы видеть вывод в `cmd`/PowerShell, используйте `odtemp-logger-cli.exe` из ZIP-архива релиза.
 
 ### Параметры командной строки
 
