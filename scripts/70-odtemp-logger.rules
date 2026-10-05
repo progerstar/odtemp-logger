@@ -1,0 +1,2 @@
+# ODTEMP-1: active desktop users via uaccess; headless users via the odtemp group.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="a26a", GROUP="odtemp", MODE="0660", TAG+="uaccess"

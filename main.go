@@ -9,7 +9,6 @@ import (
 	"log"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -446,26 +445,11 @@ func main() {
 	if *silentPtr {
 		log.SetOutput(io.Discard)
 	} else {
-		now := time.Now()
-		logFileName := fmt.Sprintf("odtemp_%s.log", now.Format("02.01.2006_15.04.05"))
-
-		if *pathPtr != "" {
-			if err := os.MkdirAll(*pathPtr, 0755); err != nil {
-				log.Fatalf("Ошибка создания директории лога: %v", err)
-			}
-			logFileName = filepath.Join(*pathPtr, logFileName)
-		}
-
-		logFile, err := os.OpenFile(logFileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		logFile, err := configureLogging(*pathPtr, guiMode, bestEffortWriter{os.Stdout})
 		if err != nil {
-			log.Fatalf("Ошибка открытия файла лога: %v", err)
+			log.Fatalf("Ошибка настройки лога: %v", err)
 		}
 		defer logFile.Close()
-
-		// В Windows GUI-сборке (-H windowsgui) stdout невалиден, а MultiWriter
-		// прерывается на первой ошибке, поэтому файл идёт первым, а ошибки stdout игнорируются.
-		multiWriter := io.MultiWriter(logFile, bestEffortWriter{os.Stdout})
-		log.SetOutput(multiWriter)
 	}
 
 	log.Printf("Период записи: %.1f секунд\n", *periodPtr)

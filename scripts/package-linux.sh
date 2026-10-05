@@ -105,6 +105,8 @@ mkdir -p \
 install -m 0755 "${binary}" "${package_dir}/usr/bin/${ODTEMP_NAME}"
 install -m 0644 "${release_root_dir}/README.md" \
     "${package_dir}/usr/share/doc/${ODTEMP_NAME}/README.md"
+install -m 0644 "${release_script_dir}/70-odtemp-logger.rules" \
+    "${package_dir}/usr/share/doc/${ODTEMP_NAME}/70-odtemp-logger.rules"
 install -m 0644 "${ODTEMP_ICON_SVG}" \
     "${package_dir}/${ODTEMP_NAME}.svg"
 install -m 0644 "${ODTEMP_ICON_SVG}" \

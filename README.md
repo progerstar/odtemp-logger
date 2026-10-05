@@ -17,6 +17,29 @@ Temperature and humidity monitoring application for USB sensor ODTEMP-1.
 - USB temperature/humidity sensor ODTEMP-1
 - Go 1.27.1+ (for building)
 
+### Linux USB permissions
+
+Install the supplied udev rule once to allow access to the sensor without
+running the application as root. From the source directory:
+
+```bash
+sudo groupadd --system --force odtemp
+sudo install -m 0644 scripts/70-odtemp-logger.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Unplug and reconnect the sensor. Active local desktop sessions get access
+automatically. For a headless or SSH session, also run
+`sudo usermod -aG odtemp "$USER"`, then log out and back in. For a service,
+add its account to the `odtemp` group and restart the service.
+
+The AppImage includes the same rule. Run
+`./odtemp-logger-<version>-linux-<arch>.AppImage --appimage-extract`
+(substitute your downloaded filename), then use
+`squashfs-root/usr/share/doc/odtemp-logger/70-odtemp-logger.rules` as the source
+path in the `install` command above. The AppImage does not install host rules
+automatically.
+
 ## Building
 
 See [Build.md](Build.md) for platform-specific instructions.
@@ -73,6 +96,13 @@ checksums. GitHub Actions uses the Go version declared in `go.mod`.
 
 > **Windows:** the GUI executable (`odtemp-logger.exe`) has no console, so `-cli` prints nothing to the terminal (the log file is still written). To see output in `cmd`/PowerShell, use `odtemp-logger-cli.exe` from the release ZIP.
 
+### Log location
+
+GUI mode writes logs to `~/odtemp-logger/logs` (`%USERPROFILE%\odtemp-logger\logs`
+on Windows), independent of the launch directory. CLI mode, including `nogui`
+builds, writes to the current directory by default. `-path <dir>` overrides
+either default; `-silent` disables logging and creates no log directory.
+
 ### Command Line Options
 
 | Flag | Description |
@@ -123,6 +153,29 @@ ODTEMP_CLOUD_TOKEN=utx1_... ./odtemp-logger -cli -cloud-period 60 -cloud-device 
 
 - USB датчик ODTEMP-1
 - Go 1.27.1+ (для сборки)
+
+### Доступ к USB-датчику в Linux
+
+Один раз установите правило udev, чтобы работать с датчиком без запуска
+приложения от root. Из каталога исходников:
+
+```bash
+sudo groupadd --system --force odtemp
+sudo install -m 0644 scripts/70-odtemp-logger.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Отключите и снова подключите датчик. Пользователь активного локального
+графического сеанса получит доступ автоматически. Для сервера или SSH-сеанса
+дополнительно выполните `sudo usermod -aG odtemp "$USER"`, затем выйдите из
+сеанса и войдите заново. Для службы добавьте её учётную запись в группу
+`odtemp` и перезапустите службу.
+
+Это же правило включено в AppImage. Выполните
+`./odtemp-logger-<версия>-linux-<архитектура>.AppImage --appimage-extract`,
+подставив имя скачанного файла. Затем в команде `install` выше используйте
+исходный путь `squashfs-root/usr/share/doc/odtemp-logger/70-odtemp-logger.rules`.
+Сам AppImage не устанавливает правила в систему автоматически.
 
 
 ## Сборка
@@ -177,6 +230,14 @@ GitHub Actions использует версию Go из `go.mod`.
 ```
 
 > **Windows:** у GUI-версии (`odtemp-logger.exe`) нет консоли, поэтому `-cli` ничего не выводит в терминал (лог-файл при этом пишется). Чтобы видеть вывод в `cmd`/PowerShell, используйте `odtemp-logger-cli.exe` из ZIP-архива релиза.
+
+### Расположение логов
+
+В GUI логи записываются в `~/odtemp-logger/logs`
+(`%USERPROFILE%\odtemp-logger\logs` в Windows) независимо от папки запуска.
+В CLI, включая сборки `nogui`, по умолчанию используется текущая папка.
+Параметр `-path <dir>` переопределяет путь в обоих режимах; `-silent` отключает
+логирование и создание папки логов.
 
 ### Параметры командной строки
 
