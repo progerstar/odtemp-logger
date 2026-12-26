@@ -12,9 +12,6 @@ func NewUI() (*UI, error) {
 	return nil, errors.New("приложение собрано без GUI (build tag nogui)")
 }
 
-func (u *UI) SetOnClosed(callback func())                                 {}
-func (u *UI) UpdateMeasurements(temp float64, humidity float64, has bool) {}
-func (u *UI) ShowWaiting()                                                {}
-func (u *UI) ShowDisconnected()                                           {}
-func (u *UI) ShowConnectionLost()                                         {}
-func (u *UI) Run()                                                        {}
+func (u *UI) SetOnClosed(callback func()) {}
+func (u *UI) Refresh(ds *DeviceState)     {}
+func (u *UI) Run()                        {}

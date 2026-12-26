@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func validCloudToken() string {
@@ -163,8 +166,70 @@ func TestCloudClientPostSample(t *testing.T) {
 		t.Fatalf("NewCloudClient: %v", err)
 	}
 
-	err = client.PostSampleWithTimeout(SensorSample{Temperature: 21.25, Humidity: 44.5, HasHumidity: true})
+	err = client.PostSampleWithTimeout(t.Context(), SensorSample{Temperature: 21.25, Humidity: 44.5, HasHumidity: true})
 	if err != nil {
 		t.Fatalf("PostSampleWithTimeout: %v", err)
+	}
+}
+
+func TestConfigureCloud(t *testing.T) {
+	cfg := CloudConfig{BaseURL: defaultCloudBaseURL, DeviceID: defaultCloudDeviceID}
+	t.Setenv("ODTEMP_CLOUD_TOKEN", "")
+	t.Setenv("ODTEMP_CLOUD_PERIOD", "bad")
+	t.Setenv("ODTEMP_CLOUD_URL", "https://example.com/api")
+	t.Setenv("ODTEMP_CLOUD_DEVICE", "room_02")
+	if c, period, err := configureCloud(cfg, 60, nil); err != nil || c != nil || period != 0 {
+		t.Fatalf("disabled cloud = %v, %v, %v", c, period, err)
+	}
+
+	t.Setenv("ODTEMP_CLOUD_TOKEN", validCloudToken())
+	if _, _, err := configureCloud(cfg, 60, nil); err == nil {
+		t.Fatal("enabled cloud ignored invalid environment period")
+	}
+	c, period, err := configureCloud(cfg, 0.125, map[string]bool{"cloud-period": true})
+	if err != nil || period != 125*time.Millisecond || c.endpoint != "https://example.com/api/state/room_02" {
+		t.Fatalf("flag override = %v, %v, %v", c, period, err)
+	}
+	if c, _, err := configureCloud(cfg, 60, map[string]bool{"cloud-token": true}); err != nil || c != nil {
+		t.Fatalf("explicitly empty token failed to disable upload: %v, %v", c, err)
+	}
+}
+
+func TestCloudRedirects(t *testing.T) {
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var redirected atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/upload" {
+					http.Redirect(w, r, "/upload", status)
+					return
+				}
+				redirected.Store(true)
+				var body cloudStatePayload
+				if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil || body.Temperature != 20.25 {
+					t.Errorf("redirect lost measurement: %s %+v", r.Method, body)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+			c, err := NewCloudClient(CloudConfig{BaseURL: server.URL, DeviceID: "room", WriteToken: validCloudToken()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.PostSampleWithTimeout(t.Context(), SensorSample{Temperature: 20.25})
+			if status == 307 || status == 308 {
+				if !redirected.Load() || err != nil {
+					t.Fatalf("expected redirected POST: %v", err)
+				}
+			} else if redirected.Load() || err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) {
+				t.Fatalf("expected HTTP %d without a second request: %v", status, err)
+			}
+		})
+	}
+}
+
+func TestCloudEndpointRejectsEmptyQuery(t *testing.T) {
+	if endpoint, err := cloudStateEndpoint("https://example.com/api?", "room"); err == nil {
+		t.Fatalf("unexpected endpoint %q", endpoint)
 	}
 }

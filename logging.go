@@ -6,16 +6,72 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
+func guiLogDir() (string, error) {
+	switch runtime.GOOS {
+	case "windows":
+		if dir := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(dir) {
+			return filepath.Join(dir, "odtemp-logger", "logs"), nil
+		}
+	case "darwin":
+		// Use Library/Logs under the user's home directory below.
+	default:
+		if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+			return filepath.Join(dir, "odtemp-logger", "logs"), nil
+		}
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("не удалось определить домашнюю директорию: %w", err)
+	}
+	switch runtime.GOOS {
+	case "windows":
+		return filepath.Join(home, "AppData", "Local", "odtemp-logger", "logs"), nil
+	case "darwin":
+		return filepath.Join(home, "Library", "Logs", "odtemp-logger"), nil
+	default:
+		return filepath.Join(home, ".local", "state", "odtemp-logger", "logs"), nil
+	}
+}
+
+// Measurement lines carry their own timestamp and share this writer with log.Printf.
+type logOutput struct {
+	mu                   sync.Mutex
+	file, stdout, stderr io.Writer
+	failed               atomic.Bool
+}
+
+func (out *logOutput) Write(p []byte) (int, error) {
+	out.mu.Lock()
+	defer out.mu.Unlock()
+
+	n, err := out.file.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	wasFailed := out.failed.Swap(err != nil)
+	// A Windows GUI process may have no console. A file error must not
+	// suppress console output either.
+	_, _ = out.stdout.Write(p)
+	if err != nil && !wasFailed {
+		fmt.Fprintf(out.stderr, "Ошибка записи лога: %v\n", err)
+	}
+	return n, err
+}
+
 func configureLogging(dir string, guiMode bool, stdout io.Writer) (*os.File, error) {
 	if dir == "" && guiMode {
-		home, err := os.UserHomeDir()
+		var err error
+		dir, err = guiLogDir()
 		if err != nil {
-			return nil, fmt.Errorf("не удалось определить домашнюю директорию: %w", err)
+			return nil, err
 		}
-		dir = filepath.Join(home, "odtemp-logger", "logs")
 	}
 	if dir != "" {
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -29,8 +85,15 @@ func configureLogging(dir string, guiMode bool, stdout io.Writer) (*os.File, err
 		return nil, fmt.Errorf("открытие файла лога: %w", err)
 	}
 
-	// GUI applications may have no valid stdout (notably on Windows).
-	// MultiWriter stops on the first error, so persist each entry first.
-	log.SetOutput(io.MultiWriter(file, stdout))
+	log.SetOutput(&logOutput{file: file, stdout: stdout, stderr: os.Stderr})
 	return file, nil
+}
+
+func logSensorSample(sample SensorSample) {
+	stamp := sample.At.Format("2006/01/02 15:04:05.000")
+	if sample.HasHumidity {
+		fmt.Fprintf(log.Writer(), "%s Температура: %.2f°C; Влажность: %.2f%%\n", stamp, sample.Temperature, sample.Humidity)
+	} else {
+		fmt.Fprintf(log.Writer(), "%s Температура: %.2f°C\n", stamp, sample.Temperature)
+	}
 }

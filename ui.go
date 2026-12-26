@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -14,16 +15,14 @@ import (
 )
 
 const guiSupported = true
+const windowTitle = "Монитор ODTEMP-1"
 
 type UI struct {
 	app          fyne.App
 	window       fyne.Window
+	logOutput    *logOutput
 	tempText     *canvas.Text
 	humidityText *canvas.Text
-}
-
-func (u *UI) runOnUI(fn func()) {
-	fyne.Do(fn)
 }
 
 func NewUI() (ui *UI, err error) {
@@ -34,8 +33,12 @@ func NewUI() (ui *UI, err error) {
 		}
 	}()
 
-	a := app.New()
-	w := a.NewWindow("Монитор ODTEMP-1")
+	return newWindow(app.New()), nil
+}
+
+func newWindow(a fyne.App) *UI {
+	w := a.NewWindow(windowTitle)
+	output, _ := log.Writer().(*logOutput)
 
 	tempText := canvas.NewText("Поиск устройства...", theme.ForegroundColor())
 	tempText.TextSize = 36
@@ -57,73 +60,65 @@ func NewUI() (ui *UI, err error) {
 	return &UI{
 		app:          a,
 		window:       w,
+		logOutput:    output,
 		tempText:     tempText,
 		humidityText: humidityText,
-	}, nil
+	}
 }
 
 func (u *UI) SetOnClosed(callback func()) {
 	u.window.SetOnClosed(callback)
 }
 
-func (u *UI) UpdateMeasurements(temp float64, humidity float64, hasHumidity bool) {
-	u.runOnUI(func() {
-		u.tempText.Text = fmt.Sprintf("%.1f°C", temp)
-		u.tempText.TextSize = 62
-		u.tempText.Color = theme.ForegroundColor()
-		u.tempText.Refresh()
-
-		if hasHumidity {
-			u.humidityText.Text = fmt.Sprintf("%.1f%%", humidity)
-			u.humidityText.TextSize = 50
-			u.humidityText.Color = theme.ForegroundColor()
-			u.humidityText.Show()
-		} else {
-			u.humidityText.Hide()
-		}
-		u.humidityText.Refresh()
+// Read the current view on the UI thread, not when the refresh is queued.
+func (u *UI) Refresh(ds *DeviceState) {
+	fyne.Do(func() {
+		u.render(ds.snapshot())
 	})
 }
 
-func (u *UI) ShowWaiting() {
-	u.runOnUI(func() {
+func (u *UI) render(view deviceView) {
+	title := windowTitle
+	if u.logOutput != nil && u.logOutput.failed.Load() {
+		title += " — ошибка записи лога"
+	}
+	if u.window.Title() != title {
+		u.window.SetTitle(title)
+	}
+
+	u.tempText.TextSize = 36
+	u.tempText.Color = theme.ForegroundColor()
+	u.humidityText.Text = ""
+	switch view.status {
+	case searching:
+		u.tempText.Text = "Поиск устройства..."
+	case waiting:
 		u.tempText.Text = "Ожидание данных..."
-		u.tempText.TextSize = 36
-		u.tempText.Color = theme.ForegroundColor()
-		u.tempText.Refresh()
-
-		u.humidityText.Text = ""
-		u.humidityText.Hide()
-		u.humidityText.Refresh()
-	})
-}
-
-func (u *UI) ShowDisconnected() {
-	u.runOnUI(func() {
+	case disconnected:
 		u.tempText.Text = "Устройство отключено!"
-		u.tempText.TextSize = 36
 		u.tempText.Color = theme.ErrorColor()
-		u.tempText.Refresh()
-
-		u.humidityText.Text = ""
-		u.humidityText.Hide()
-		u.humidityText.Refresh()
-	})
-}
-
-func (u *UI) ShowConnectionLost() {
-	u.runOnUI(func() {
+	case connectionLost:
 		u.tempText.Text = "Потеряна связь!"
-		u.tempText.TextSize = 36
 		u.tempText.Color = theme.ErrorColor()
-		u.tempText.Refresh()
-
 		u.humidityText.Text = "Поиск..."
 		u.humidityText.TextSize = 32
 		u.humidityText.Color = theme.ErrorColor()
+	case measuring:
+		u.tempText.Text = fmt.Sprintf("%.1f°C", view.sample.Temperature)
+		u.tempText.TextSize = 62
+		if view.sample.HasHumidity {
+			u.humidityText.Text = fmt.Sprintf("%.1f%%", view.sample.Humidity)
+			u.humidityText.TextSize = 50
+			u.humidityText.Color = theme.ForegroundColor()
+		}
+	}
+	u.tempText.Refresh()
+	if u.humidityText.Text == "" {
+		u.humidityText.Hide()
+	} else {
 		u.humidityText.Show()
-		u.humidityText.Refresh()
-	})
+	}
+	u.humidityText.Refresh()
 }
 
 func (u *UI) Run() {

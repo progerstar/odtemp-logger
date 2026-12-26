@@ -87,6 +87,7 @@ try {
     Write-Host "==> Building $AppName-cli $Version for windows/amd64"
     Invoke-Checked -Executable "go" -Arguments @(
         "build",
+        "-tags", "nogui",
         "-trimpath",
         "-buildvcs=false",
         "-ldflags", "-s -w",

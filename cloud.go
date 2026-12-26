@@ -57,6 +57,40 @@ func envFloat64(name string, fallback float64) (float64, error) {
 	return parsed, nil
 }
 
+func configureCloud(cfg CloudConfig, seconds float64, flags map[string]bool) (*CloudClient, time.Duration, error) {
+	if !flags["cloud-token"] {
+		cfg.WriteToken = os.Getenv("ODTEMP_CLOUD_TOKEN")
+	}
+	cfg.WriteToken = strings.TrimSpace(cfg.WriteToken)
+	if cfg.WriteToken == "" {
+		return nil, 0, nil
+	}
+
+	if !flags["cloud-url"] {
+		cfg.BaseURL = envOrDefault("ODTEMP_CLOUD_URL", cfg.BaseURL)
+	}
+	if !flags["cloud-device"] {
+		cfg.DeviceID = envOrDefault("ODTEMP_CLOUD_DEVICE", cfg.DeviceID)
+	}
+	cfg.DeviceID = strings.TrimSpace(cfg.DeviceID)
+	if !flags["cloud-period"] {
+		var err error
+		seconds, err = envFloat64("ODTEMP_CLOUD_PERIOD", seconds)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	period, err := validatePeriod(seconds)
+	if err != nil {
+		return nil, 0, fmt.Errorf("cloud-period: %w", err)
+	}
+	client, err := NewCloudClient(cfg)
+	if err != nil {
+		return nil, 0, err
+	}
+	return client, period, nil
+}
+
 func validateCloudDeviceID(deviceID string) error {
 	if deviceID == "" {
 		return fmt.Errorf("device_id не должен быть пустым")
@@ -107,7 +141,7 @@ func cloudStateEndpoint(baseURL string, deviceID string) (string, error) {
 	if u.Host == "" {
 		return "", fmt.Errorf("cloud URL должен содержать host")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return "", fmt.Errorf("cloud URL не должен содержать query string или fragment")
 	}
 
@@ -131,7 +165,15 @@ func NewCloudClient(cfg CloudConfig) (*CloudClient, error) {
 	return &CloudClient{
 		endpoint: endpoint,
 		token:    cfg.WriteToken,
-		client:   &http.Client{},
+		client: &http.Client{
+			// A redirected GET can return 200 without ever uploading the sample.
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.Method != http.MethodPost || len(via) >= 10 {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
 	}, nil
 }
 
@@ -179,8 +221,8 @@ func (c *CloudClient) PostSample(ctx context.Context, sample SensorSample) error
 	return fmt.Errorf("cloud вернул %s", resp.Status)
 }
 
-func (c *CloudClient) PostSampleWithTimeout(sample SensorSample) error {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultCloudTimeout)
+func (c *CloudClient) PostSampleWithTimeout(parent context.Context, sample SensorSample) error {
+	ctx, cancel := context.WithTimeout(parent, defaultCloudTimeout)
 	defer cancel()
 	return c.PostSample(ctx, sample)
 }

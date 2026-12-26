@@ -94,14 +94,27 @@ checksums. GitHub Actions uses the Go version declared in `go.mod`.
 ./odtemp-logger -cli
 ```
 
-> **Windows:** the GUI executable (`odtemp-logger.exe`) has no console, so `-cli` prints nothing to the terminal (the log file is still written). To see output in `cmd`/PowerShell, use `odtemp-logger-cli.exe` from the release ZIP.
+> **Windows** — run `odtemp-logger-cli.exe` from the release ZIP in cmd or PowerShell. It starts in console mode without any flags. The GUI executable has no console, so `odtemp-logger.exe -cli` only writes to the log file.
 
 ### Log location
 
-GUI mode writes logs to `~/odtemp-logger/logs` (`%USERPROFILE%\odtemp-logger\logs`
-on Windows), independent of the launch directory. CLI mode, including `nogui`
-builds, writes to the current directory by default. `-path <dir>` overrides
-either default; `-silent` disables logging and creates no log directory.
+CLI mode writes logs to the current directory. The GUI uses a per-user directory.
+
+| Platform | Default GUI log directory |
+|---|---|
+| Linux | `$XDG_STATE_HOME/odtemp-logger/logs` or `~/.local/state/odtemp-logger/logs` |
+| macOS | `~/Library/Logs/odtemp-logger` |
+| Windows | `%LOCALAPPDATA%\odtemp-logger\logs` |
+
+`-path <dir>` overrides either default. `-silent` disables logging and creates no
+log directory. Measurement lines show the local time of acquisition to the
+millisecond. File write failures are reported on stderr and in the window title.
+Console output continues while the file is unavailable.
+
+The log and cloud upload each keep the latest measurement for their own
+interval. Each queue holds up to two intervals with readings. If a third
+interval starts while both are still queued, its first reading replaces the
+oldest interval so the USB reader can keep running.
 
 ### Command Line Options
 
@@ -118,6 +131,11 @@ either default; `-silent` disables logging and creates no log directory.
 | `-bootloader` | Switch device to bootloader mode and exit |
 
 Cloud options can also be provided through the environment variables `ODTEMP_CLOUD_TOKEN`, `ODTEMP_CLOUD_PERIOD`, `ODTEMP_CLOUD_URL`, and `ODTEMP_CLOUD_DEVICE` (flags take precedence). Prefer `ODTEMP_CLOUD_TOKEN` over `-cloud-token`: command line arguments are visible to other users via `ps`.
+
+Without a token the application ignores the cloud environment settings. Use
+the final server URL. Redirects that turn a POST into a GET are reported as
+errors. On window close or Ctrl+C in the CLI, an upload in progress has up to
+three seconds to finish.
 
 ### Examples
 
@@ -229,15 +247,28 @@ GitHub Actions использует версию Go из `go.mod`.
 ./odtemp-logger -cli
 ```
 
-> **Windows:** у GUI-версии (`odtemp-logger.exe`) нет консоли, поэтому `-cli` ничего не выводит в терминал (лог-файл при этом пишется). Чтобы видеть вывод в `cmd`/PowerShell, используйте `odtemp-logger-cli.exe` из ZIP-архива релиза.
+> **Windows** — запускайте `odtemp-logger-cli.exe` из ZIP-архива релиза в cmd или PowerShell. Он сразу работает в консоли без дополнительных флагов. У GUI-версии нет консоли, поэтому `odtemp-logger.exe -cli` пишет только в файл.
 
 ### Расположение логов
 
-В GUI логи записываются в `~/odtemp-logger/logs`
-(`%USERPROFILE%\odtemp-logger\logs` в Windows) независимо от папки запуска.
-В CLI, включая сборки `nogui`, по умолчанию используется текущая папка.
-Параметр `-path <dir>` переопределяет путь в обоих режимах; `-silent` отключает
-логирование и создание папки логов.
+В CLI логи записываются в текущую папку. В GUI используется каталог пользователя.
+
+| Платформа | Папка логов GUI по умолчанию |
+|---|---|
+| Linux | `$XDG_STATE_HOME/odtemp-logger/logs` или `~/.local/state/odtemp-logger/logs` |
+| macOS | `~/Library/Logs/odtemp-logger` |
+| Windows | `%LOCALAPPDATA%\odtemp-logger\logs` |
+
+Параметр `-path <dir>` задаёт путь в обоих режимах. С флагом `-silent`
+приложение не пишет лог и не создаёт папку. В строках измерений указано
+местное время получения показания с точностью до миллисекунд. При ошибке
+записи файла приложение выводит предупреждение в stderr и в заголовок окна.
+Вывод показаний в консоль продолжается.
+
+Для файла и облака приложение выбирает последнее показание за каждый
+интервал записи. У каждого получателя своя очередь на два интервала с
+данными. Если оба ещё ждут записи, первый замер третьего интервала
+вытесняет самый старый интервал. Чтение с USB при этом продолжается.
 
 ### Параметры командной строки
 
@@ -254,6 +285,11 @@ GitHub Actions использует версию Go из `go.mod`.
 | `-bootloader` | Перевести устройство в загрузчик и выйти |
 
 Cloud-параметры также можно задать через переменные окружения `ODTEMP_CLOUD_TOKEN`, `ODTEMP_CLOUD_PERIOD`, `ODTEMP_CLOUD_URL` и `ODTEMP_CLOUD_DEVICE` (флаги имеют приоритет). Токен лучше передавать через `ODTEMP_CLOUD_TOKEN`, а не `-cloud-token`: аргументы командной строки видны другим пользователям через `ps`.
+
+Без токена приложение игнорирует облачные настройки окружения. Указывайте
+конечный URL сервера. Если перенаправление меняет POST на GET, приложение
+сообщает об ошибке. При закрытии окна или нажатии Ctrl+C в CLI приложение
+ждёт завершения начатой отправки до трёх секунд.
 
 ### Примеры
 

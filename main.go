@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -9,9 +10,9 @@ import (
 	"log"
 	"math"
 	"os"
-	"strings"
+	"os/signal"
 	"sync"
-	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sstallion/go-hid"
@@ -45,48 +46,6 @@ type SensorSample struct {
 	HasHumidity bool
 	At          time.Time
 	Gen         uint64
-}
-
-type DeviceState struct {
-	dev                  *hid.Device
-	found                bool
-	connectionGeneration uint64
-	connectionAlive      int32
-	mutex                sync.Mutex
-}
-
-func (ds *DeviceState) setDevice(dev *hid.Device) {
-	ds.mutex.Lock()
-	ds.dev = dev
-	ds.found = true
-	atomic.AddUint64(&ds.connectionGeneration, 1)
-	atomic.StoreInt32(&ds.connectionAlive, 1)
-	ds.mutex.Unlock()
-}
-
-func (ds *DeviceState) clearDevice() {
-	ds.mutex.Lock()
-	ds.found = false
-	atomic.StoreInt32(&ds.connectionAlive, 0)
-	if ds.dev != nil {
-		ds.dev.Close()
-		ds.dev = nil
-	}
-	ds.mutex.Unlock()
-}
-
-func (ds *DeviceState) getDevice() (*hid.Device, bool) {
-	ds.mutex.Lock()
-	defer ds.mutex.Unlock()
-	return ds.dev, ds.found
-}
-
-func (ds *DeviceState) isAlive() bool {
-	return atomic.LoadInt32(&ds.connectionAlive) == 1
-}
-
-func (ds *DeviceState) getGeneration() uint64 {
-	return atomic.LoadUint64(&ds.connectionGeneration)
 }
 
 type featureReportDevice interface {
@@ -176,7 +135,7 @@ func configureFastDeviceInterval(ds *DeviceState, period float64) {
 		return
 	}
 
-	dev, _ := ds.getDevice()
+	dev := ds.getDevice()
 	if dev == nil {
 		return
 	}
@@ -188,72 +147,6 @@ func configureFastDeviceInterval(ds *DeviceState, period float64) {
 	if interval, err := getDeviceInterval(dev); err == nil {
 		log.Printf("Полученный интервал: %d ms\n", interval)
 	}
-}
-
-func logSensorSample(sample SensorSample) {
-	if sample.HasHumidity {
-		log.Printf("Температура: %.2f°C; Влажность: %.2f%%\n", sample.Temperature, sample.Humidity)
-	} else {
-		log.Printf("Температура: %.2f°C\n", sample.Temperature)
-	}
-}
-
-func offerSample(ch chan SensorSample, sample SensorSample) {
-	select {
-	case ch <- sample:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- sample:
-		default:
-		}
-	}
-}
-
-func startPeriodicSampleRecorder(quit <-chan struct{}, ds *DeviceState, period time.Duration, record func(SensorSample)) chan SensorSample {
-	sampleChan := make(chan SensorSample, 1)
-
-	go func() {
-		now := time.Now()
-		firstTick := now.Truncate(period).Add(period)
-		timer := time.NewTimer(time.Until(firstTick))
-		defer timer.Stop()
-
-		bySlot := make(map[int64]SensorSample)
-
-		for {
-			select {
-			case <-quit:
-				return
-			case s := <-sampleChan:
-				if ds.isAlive() && s.Gen == ds.getGeneration() {
-					slotEnd := s.At.Truncate(period).Add(period)
-					bySlot[slotEnd.UnixNano()] = s
-				}
-			case tickTime := <-timer.C:
-				prevEndUnix := tickTime.Truncate(period).UnixNano()
-				if s, ok := bySlot[prevEndUnix]; ok {
-					if ds.isAlive() && s.Gen == ds.getGeneration() {
-						record(s)
-					}
-				}
-				// Удаляем и пропущенные слоты: если record() блокировался
-				// дольше периода, их тики уже не наступят
-				for slotEnd := range bySlot {
-					if slotEnd <= prevEndUnix {
-						delete(bySlot, slotEnd)
-					}
-				}
-				next := tickTime.Add(period)
-				timer.Reset(time.Until(next))
-			}
-		}
-	}()
-
-	return sampleChan
 }
 
 func sendBootloaderCommand() error {
@@ -397,45 +290,14 @@ func main() {
 	setFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
-	cloudWriteToken := strings.TrimSpace(*cloudTokenPtr)
-	if !setFlags["cloud-token"] {
-		cloudWriteToken = strings.TrimSpace(os.Getenv("ODTEMP_CLOUD_TOKEN"))
-	}
-	cloudURL := strings.TrimSpace(*cloudURLPtr)
-	if !setFlags["cloud-url"] {
-		cloudURL = envOrDefault("ODTEMP_CLOUD_URL", cloudURL)
-	}
-	cloudDevice := strings.TrimSpace(*cloudDevicePtr)
-	if !setFlags["cloud-device"] {
-		cloudDevice = envOrDefault("ODTEMP_CLOUD_DEVICE", cloudDevice)
-	}
-	cloudPeriodSeconds := *cloudPeriodPtr
-	if !setFlags["cloud-period"] {
-		cloudPeriodSeconds, err = envFloat64("ODTEMP_CLOUD_PERIOD", cloudPeriodSeconds)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Ошибка: %v\n", err)
-			os.Exit(2)
-		}
-	}
-
-	var cloudClient *CloudClient
-	var cloudPeriod time.Duration
-	if cloudWriteToken != "" {
-		cloudPeriod, err = validatePeriod(cloudPeriodSeconds)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Ошибка cloud-period: %v\n", err)
-			os.Exit(2)
-		}
-
-		cloudClient, err = NewCloudClient(CloudConfig{
-			BaseURL:    cloudURL,
-			DeviceID:   cloudDevice,
-			WriteToken: cloudWriteToken,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Ошибка cloud-настроек: %v\n", err)
-			os.Exit(2)
-		}
+	cloudClient, cloudPeriod, err := configureCloud(CloudConfig{
+		BaseURL:    *cloudURLPtr,
+		DeviceID:   *cloudDevicePtr,
+		WriteToken: *cloudTokenPtr,
+	}, *cloudPeriodPtr, setFlags)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Ошибка cloud-настроек: %v\n", err)
+		os.Exit(2)
 	}
 
 	devicePeriod := deviceSamplePeriod(period, cloudPeriod, cloudClient != nil)
@@ -445,52 +307,28 @@ func main() {
 	if *silentPtr {
 		log.SetOutput(io.Discard)
 	} else {
-		logFile, err := configureLogging(*pathPtr, guiMode, bestEffortWriter{os.Stdout})
+		logFile, err := configureLogging(*pathPtr, guiMode, os.Stdout)
 		if err != nil {
 			log.Fatalf("Ошибка настройки лога: %v", err)
 		}
 		defer logFile.Close()
 	}
 
-	log.Printf("Период записи: %.1f секунд\n", *periodPtr)
+	log.Printf("Период записи: %s\n", period)
 	if !*cliPtr && !guiSupported {
 		log.Println("Сборка без GUI: работа в консольном режиме")
 	}
 	if cloudClient != nil {
-		log.Printf("Cloud-lite запись включена: URL %s, device_id %s, период %.1f секунд\n", strings.TrimRight(cloudURL, "/"), cloudDevice, cloudPeriodSeconds)
+		log.Printf("Cloud-lite запись включена: %s, период %s\n", cloudClient.endpoint, cloudPeriod)
 		if cloudPeriod < defaultCloudTimeout {
-			log.Printf("Предупреждение: cloud-period (%.1f с) меньше таймаута запроса (%.0f с); при недоступности сервера отправки могут не успевать\n", cloudPeriodSeconds, defaultCloudTimeout.Seconds())
+			log.Printf("Предупреждение: cloud-period (%s) меньше таймаута запроса (%s), при недоступности сервера отправки могут не успевать\n", cloudPeriod, defaultCloudTimeout)
 		}
 	}
 
-	quit := make(chan struct{})
-	var closeOnce sync.Once
-	closeQuit := func() {
-		closeOnce.Do(func() { close(quit) })
-	}
-
+	runCtx, closeQuit := context.WithCancel(context.Background())
+	defer closeQuit()
+	quit := runCtx.Done()
 	ds := &DeviceState{}
-
-	var lastTemp float64
-	var lastHumidity float64
-	var lastHasHumidity bool
-	var lastGen uint64
-	var hasLastSample bool
-	var tempMutex sync.Mutex
-
-	sampleChans := []chan SensorSample{
-		startPeriodicSampleRecorder(quit, ds, period, logSensorSample),
-	}
-	var wg sync.WaitGroup
-
-	if cloudClient != nil {
-		sampleChans = append(sampleChans, startPeriodicSampleRecorder(quit, ds, cloudPeriod, func(sample SensorSample) {
-			if err := cloudClient.PostSampleWithTimeout(sample); err != nil {
-				log.Printf("Ошибка записи в cloud-lite: %v\n", err)
-			}
-		}))
-	}
-
 	var ui *UI
 	if guiMode {
 		var err error
@@ -503,48 +341,45 @@ func main() {
 			)
 			guiMode = false
 		} else {
-			ui.SetOnClosed(func() {
-				closeQuit()
-			})
+			ui.SetOnClosed(closeQuit)
 		}
 	}
 
-	if guiMode && ui != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
-			uiTicker := time.NewTicker(200 * time.Millisecond)
-			defer uiTicker.Stop()
-
+	var wg sync.WaitGroup
+	var signals chan os.Signal
+	if guiMode {
+		wg.Go(func() {
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
 			for {
 				select {
-				case <-uiTicker.C:
-					if _, found := ds.getDevice(); found {
-						tempMutex.Lock()
-						t := lastTemp
-						h := lastHumidity
-						hasHumidity := lastHasHumidity
-						gen := lastGen
-						hasSample := hasLastSample
-						tempMutex.Unlock()
-						if hasSample && gen == ds.getGeneration() {
-							ui.UpdateMeasurements(t, h, hasHumidity)
-						} else {
-							ui.ShowWaiting()
-						}
-					}
+				case <-ticker.C:
+					ui.Refresh(ds)
 				case <-quit:
 					return
 				}
 			}
-		}()
+		})
+	} else {
+		signals = make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	// Keep the request context alive during the shutdown grace period.
+	uploads, cancelUploads := context.WithCancel(context.Background())
+	var recorders []*sampleRecorder
+	if !*silentPtr {
+		recorders = append(recorders, startPeriodicSampleRecorder(&wg, quit, ds, period, logSensorSample))
+	}
+	if cloudClient != nil {
+		recorders = append(recorders, startPeriodicSampleRecorder(&wg, quit, ds, cloudPeriod, func(sample SensorSample) {
+			if err := cloudClient.PostSampleWithTimeout(uploads, sample); err != nil {
+				log.Printf("Ошибка записи в cloud-lite: %v\n", err)
+			}
+		}))
+	}
 
+	wg.Go(func() {
 		if !searchDevice(ds, quit, *silentPtr) {
 			return
 		}
@@ -556,10 +391,7 @@ func main() {
 		replyTimeout := missedReadLimit
 		report := make([]byte, 64)
 
-		reconnect := func(showStatus func()) bool {
-			if showStatus != nil {
-				showStatus()
-			}
+		reconnect := func() bool {
 			if !searchDevice(ds, quit, *silentPtr) {
 				return false
 			}
@@ -574,8 +406,8 @@ func main() {
 			case <-quit:
 				return
 			default:
-				dev, found := ds.getDevice()
-				if !found || dev == nil {
+				dev := ds.getDevice()
+				if dev == nil {
 					time.Sleep(100 * time.Millisecond)
 					continue
 				}
@@ -585,13 +417,8 @@ func main() {
 					n = 0
 				} else if err != nil {
 					log.Printf("Ошибка чтения: %v\n", err)
-					ds.clearDevice()
-
-					var showStatus func()
-					if guiMode && ui != nil {
-						showStatus = ui.ShowDisconnected
-					}
-					if reconnect(showStatus) {
+					ds.clearDevice(disconnected)
+					if reconnect() {
 						continue
 					}
 					return
@@ -611,24 +438,9 @@ func main() {
 							continue
 						}
 
-						nowSample := time.Now()
-						tempMutex.Lock()
-						lastTemp = temp
-						lastHumidity = humidity
-						lastHasHumidity = hasHumidity
-						lastGen = ds.getGeneration()
-						hasLastSample = true
-						tempMutex.Unlock()
-
-						sample := SensorSample{
-							Temperature: temp,
-							Humidity:    humidity,
-							HasHumidity: hasHumidity,
-							At:          nowSample,
-							Gen:         ds.getGeneration(),
-						}
-						for _, sampleChan := range sampleChans {
-							offerSample(sampleChan, sample)
+						sample := ds.addSample(time.Now(), temp, humidity, hasHumidity)
+						for _, recorder := range recorders {
+							recorder.offer(sample)
 						}
 
 					case HID_EVENT_REPORT_ID:
@@ -647,13 +459,13 @@ func main() {
 							cmd := data[1]
 							if cmd == HID_CMD_RST_DFU || cmd == HID_CMD_RST_UAPP || cmd == HID_CMD_RST_STM {
 								log.Println("Устройство переходит в режим сброса/DFU. Закрытие устройства.")
-								ds.clearDevice()
+								ds.clearDevice(disconnected)
 
 								if !guiMode {
 									closeQuit()
 									return
 								}
-								if reconnect(ui.ShowDisconnected) {
+								if reconnect() {
 									continue
 								}
 								return
@@ -670,39 +482,30 @@ func main() {
 					replyTimeout--
 				} else {
 					log.Println("Устройство не отвечает – превышен таймаут")
-					ds.clearDevice()
-
-					var showStatus func()
-					if guiMode && ui != nil {
-						showStatus = ui.ShowConnectionLost
-					}
-					if reconnect(showStatus) {
+					ds.clearDevice(connectionLost)
+					if reconnect() {
 						continue
 					}
 					return
 				}
 			}
 		}
-	}()
+	})
 
-	if guiMode && ui != nil {
+	if guiMode {
 		ui.Run()
 	} else {
-		<-quit
+		select {
+		case <-signals:
+		case <-quit:
+		}
+		// Restore normal handling so another interrupt can force an exit.
+		signal.Stop(signals)
 	}
 
 	closeQuit()
-	wg.Wait()
-
-	ds.clearDevice()
+	waitForWorkers(&wg, cancelUploads)
+	ds.clearDevice(disconnected)
 	hid.Exit()
 	log.Println("Приложение закрыто")
-}
-
-// bestEffortWriter пишет в w, но никогда не возвращает ошибку.
-type bestEffortWriter struct{ w io.Writer }
-
-func (b bestEffortWriter) Write(p []byte) (int, error) {
-	_, _ = b.w.Write(p)
-	return len(p), nil
 }
